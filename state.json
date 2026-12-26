@@ -1,7 +1,14 @@
 {
   "schemaVersion": 1,
-  "lastCheckedAt": null,
+  "lastCheckedAt": "2026-12-26T11:17:37Z",
   "latestVersionCode": 0,
   "processed": [],
-  "alerts": []
+  "alerts": [
+    {
+      "tag": "26.12.4c51e23",
+      "sha": "4c51e23f168384750a591a14038b8961268db32f",
+      "stage": "build",
+      "alertedAt": "2026-12-26T11:17:37Z"
+    }
+  ]
 }
