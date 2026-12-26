@@ -1,0 +1,341 @@
+name: Build AOSP InstallerX APK
+
+on:
+  schedule:
+    # Check upstream every 3 hours at minute 17 to avoid top-of-hour runner congestion.
+    - cron: '17 */3 * * *'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Upstream tag to build (leave blank for newest published upstream release)'
+        type: string
+        required: false
+        default: ''
+      force:
+        description: 'Rebuild even if already delivered and bypass monotonic downgrade check'
+        type: boolean
+        required: false
+        default: false
+
+# Strict least privilege: each job explicitly requests only the permissions it needs.
+permissions: {}
+
+concurrency:
+  group: build-aosp-apk
+  cancel-in-progress: false
+  queue: max
+
+env:
+  UPSTREAM_REPO: wxxsfxyzm/InstallerX-Revived
+  APP_ID: com.android.packageinstaller
+
+jobs:
+  detect:
+    name: Detect Upstream Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      needs_keepalive: ${{ steps.check.outputs.needs_keepalive }}
+      tag: ${{ steps.check.outputs.tag }}
+      sha: ${{ steps.check.outputs.sha }}
+      flavor: ${{ steps.check.outputs.flavor }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
+      release_id: ${{ steps.check.outputs.release_id }}
+      published_at: ${{ steps.check.outputs.published_at }}
+      html_url: ${{ steps.check.outputs.html_url }}
+      update_state: ${{ steps.check.outputs.update_state }}
+      enforce_monotonic: ${{ steps.check.outputs.enforce_monotonic }}
+      latest_version_code: ${{ steps.check.outputs.latest_version_code }}
+      apk_filename: ${{ steps.check.outputs.apk_filename }}
+    steps:
+      - name: Checkout builder scripts
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check upstream releases against live state.json
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          INPUT_REF: ${{ inputs.ref }}
+          INPUT_FORCE: ${{ inputs.force }}
+        run: python3 .github/scripts/detect.py
+
+  keepalive:
+    name: Schedule Keepalive Heartbeat
+    needs: [detect, build, deliver]
+    # Runs independently of Telegram health whenever state.json is >=35 days stale and deliver did not succeed.
+    if: >-
+      always() &&
+      needs.detect.result == 'success' &&
+      needs.detect.outputs.needs_keepalive == 'true' &&
+      needs.build.result != 'cancelled' &&
+      needs.deliver.result != 'cancelled' &&
+      (needs.detect.outputs.should_build != 'true' || needs.deliver.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout builder scripts
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Record keepalive timestamp in state.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: python3 .github/scripts/deliver.py keepalive
+
+  build:
+    name: Build AOSP APK (Isolated)
+    needs: detect
+    if: needs.detect.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # Untrusted upstream Gradle runs here: strictly read-only, zero Bot secrets, zero repo write access.
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      expected_version_code: ${{ steps.version.outputs.version_code }}
+    steps:
+      - name: Checkout builder scripts
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout pinned upstream commit
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ env.UPSTREAM_REPO }}
+          ref: ${{ needs.detect.outputs.sha }}
+          path: upstream
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify commit SHA and compute monotonic versionCode
+        id: version
+        env:
+          EXPECTED_SHA: ${{ needs.detect.outputs.sha }}
+          LATEST_VERSION_CODE: ${{ needs.detect.outputs.latest_version_code }}
+          ENFORCE_MONOTONIC: ${{ needs.detect.outputs.enforce_monotonic }}
+        run: |
+          set -euo pipefail
+          ACTUAL_SHA=$(git -C upstream rev-parse HEAD)
+          if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+            echo "::error::Upstream HEAD mismatch: expected $EXPECTED_SHA, got $ACTUAL_SHA"
+            exit 1
+          fi
+          COMMIT_COUNT=$(git -C upstream rev-list --count HEAD)
+          VERSION_CODE=$((1000000000 + COMMIT_COUNT))
+          echo "Computed versionCode=$VERSION_CODE (commit_count=$COMMIT_COUNT)"
+          if [ "$ENFORCE_MONOTONIC" = "true" ] && [ "${LATEST_VERSION_CODE:-0}" -gt 0 ] && [ "$VERSION_CODE" -lt "$LATEST_VERSION_CODE" ]; then
+            echo "::error::Downgrade blocked: computed versionCode $VERSION_CODE < already delivered $LATEST_VERSION_CODE. Use workflow_dispatch with force=true if intentional."
+            exit 1
+          fi
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+
+      - name: Preflight Android SDK and Build Tools
+        run: python3 .github/scripts/sdk_preflight.py upstream
+
+      - name: Set up JDK 25 (Zulu)
+        uses: actions/setup-java@v6.3.0
+        with:
+          distribution: 'zulu'
+          java-version: '25'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6.5.0
+        with:
+          build-scan-terms-of-use-url: "https://gradle.com/help/legal-terms-of-use"
+          build-scan-terms-of-use-agree: "yes"
+          build-scan-publish: false
+          cache-read-only: false
+
+      - name: Patch upstream versionCode
+        run: python3 .github/scripts/patch_gradle.py upstream
+
+      - name: Build AOSP Release APK (ephemeral debug signing)
+        working-directory: upstream
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_TAG: ${{ needs.detect.outputs.tag }}
+          TARGET_FLAVOR: ${{ needs.detect.outputs.flavor }}
+        run: |
+          set -euo pipefail
+          # Explicitly clear all four signing variables so Gradle uses automatic debug signing.
+          unset KEYSTORE_FILE KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD
+          chmod +x ./gradlew
+          GRADLE_ARGS=(
+            "assemble${TARGET_FLAVOR}Release"
+            "-PAPP_ID=${APP_ID}"
+            "-Porg.gradle.java.installations.auto-download=false"
+          )
+          if [ "$TARGET_FLAVOR" = "Stable" ]; then
+            GRADLE_ARGS+=("-PVERSION_NAME=${TARGET_TAG}")
+          fi
+          ./gradlew "${GRADLE_ARGS[@]}"
+
+      - name: Collect unique built APK
+        id: stage
+        env:
+          TARGET_FLAVOR: ${{ needs.detect.outputs.flavor }}
+          APK_FILENAME: ${{ needs.detect.outputs.apk_filename }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import shutil
+
+          flavor = os.environ["TARGET_FLAVOR"].lower()
+          apk_filename = os.environ["APK_FILENAME"]
+          root = Path("upstream/app/build/outputs/apk")
+          apks = sorted(
+              p for p in root.rglob("*.apk")
+              if p.is_file()
+              and p.parent.name.lower() == "release"
+              and p.parent.parent.name.lower() == flavor
+          )
+          if len(apks) != 1:
+              raise SystemExit(f"Expected exactly 1 {flavor} release APK under {root}, found {len(apks)}.")
+
+          staging = Path(os.environ["RUNNER_TEMP"]) / "apk-staging"
+          staging.mkdir(parents=True, exist_ok=True)
+          dest = staging / apk_filename
+          shutil.copyfile(apks[0], dest)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"apk_path={dest}\n")
+          PY
+
+      - name: Upload short-lived transfer artifact
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: apk-transfer-${{ github.run_id }}
+          path: ${{ steps.stage.outputs.apk_path }}
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
+
+  deliver:
+    name: Verify, Deliver to Telegram & Record State
+    needs: [detect, build]
+    if: >-
+      always() &&
+      needs.detect.outputs.should_build == 'true' &&
+      (needs.build.result == 'success' || needs.build.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Runs zero upstream code; safely holds Telegram credentials and state-write permission.
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Checkout builder scripts
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Alert on build failure (deduplicated)
+        if: needs.build.result == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+          TARGET_TAG: ${{ needs.detect.outputs.tag }}
+          TARGET_SHA: ${{ needs.detect.outputs.sha }}
+          INPUT_FORCE: ${{ inputs.force }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 .github/scripts/deliver.py alert-failure --stage build
+          exit 1
+
+      - name: Download transfer artifact
+        id: download
+        if: needs.build.result == 'success'
+        uses: actions/download-artifact@v8.0.2
+        with:
+          # Derived solely from trusted github.run_id (not run_attempt) so re-running failed deliver works.
+          name: apk-transfer-${{ github.run_id }}
+          path: ${{ runner.temp }}/artifact
+
+      - name: Alert on artifact download failure (deduplicated)
+        if: failure() && steps.download.outcome == 'failure'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+          TARGET_TAG: ${{ needs.detect.outputs.tag }}
+          TARGET_SHA: ${{ needs.detect.outputs.sha }}
+          INPUT_FORCE: ${{ inputs.force }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 .github/scripts/deliver.py alert-failure --stage download
+
+      - name: Verify APK package, version, and signature
+        id: verify
+        if: needs.build.result == 'success' && steps.download.outcome == 'success'
+        env:
+          TARGET_TAG: ${{ needs.detect.outputs.tag }}
+          TARGET_SHA: ${{ needs.detect.outputs.sha }}
+          TARGET_FLAVOR: ${{ needs.detect.outputs.flavor }}
+          EXPECTED_VERSION_CODE: ${{ needs.build.outputs.expected_version_code }}
+          LATEST_VERSION_CODE: ${{ needs.detect.outputs.latest_version_code }}
+          ENFORCE_MONOTONIC: ${{ needs.detect.outputs.enforce_monotonic }}
+        run: python3 .github/scripts/verify_apk.py "${{ runner.temp }}/artifact" --out "${{ runner.temp }}/verified-apk.json"
+
+      - name: Alert on APK verification failure (deduplicated)
+        if: failure() && steps.verify.outcome == 'failure'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+          TARGET_TAG: ${{ needs.detect.outputs.tag }}
+          TARGET_SHA: ${{ needs.detect.outputs.sha }}
+          INPUT_FORCE: ${{ inputs.force }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 .github/scripts/deliver.py alert-failure --stage verify
+
+      - name: Send APK to Telegram private chat and update state.json
+        id: send
+        if: needs.build.result == 'success' && steps.verify.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+          TARGET_TAG: ${{ needs.detect.outputs.tag }}
+          TARGET_SHA: ${{ needs.detect.outputs.sha }}
+          TARGET_FLAVOR: ${{ needs.detect.outputs.flavor }}
+          TARGET_PRERELEASE: ${{ needs.detect.outputs.prerelease }}
+          TARGET_RELEASE_ID: ${{ needs.detect.outputs.release_id }}
+          TARGET_PUBLISHED_AT: ${{ needs.detect.outputs.published_at }}
+          TARGET_HTML_URL: ${{ needs.detect.outputs.html_url }}
+          UPDATE_STATE: ${{ needs.detect.outputs.update_state }}
+          ENFORCE_MONOTONIC: ${{ needs.detect.outputs.enforce_monotonic }}
+          INPUT_FORCE: ${{ inputs.force }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 .github/scripts/deliver.py deliver --verified-json "${{ runner.temp }}/verified-apk.json"
+
+      - name: Delete transfer artifact after delivery or verification failure
+        # Deletes immediately once Telegram confirmed receipt (even if state write failed) or on verify failure.
+        # Preserves for up to 1 day only when download or pre-receipt Telegram send failed transiently.
+        if: >-
+          always() &&
+          needs.build.result == 'success' &&
+          (steps.send.outcome == 'success' || steps.send.outputs.telegram_sent == 'true' || steps.verify.outcome == 'failure')
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/deliver.py delete-artifact
