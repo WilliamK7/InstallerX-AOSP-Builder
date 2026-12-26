@@ -144,10 +144,10 @@ jobs:
       - name: Preflight Android SDK and Build Tools
         run: python3 .github/scripts/sdk_preflight.py upstream
 
-      - name: Set up JDK 25 (Zulu)
+      - name: Set up JDK 25 (Microsoft, matching upstream gradle-daemon-jvm.properties)
         uses: actions/setup-java@v6.3.0
         with:
-          distribution: 'zulu'
+          distribution: 'microsoft'
           java-version: '25'
 
       - name: Setup Gradle
@@ -176,7 +176,6 @@ jobs:
           GRADLE_ARGS=(
             "assemble${TARGET_FLAVOR}Release"
             "-PAPP_ID=${APP_ID}"
-            "-Porg.gradle.java.installations.auto-download=false"
           )
           if [ "$TARGET_FLAVOR" = "Stable" ]; then
             GRADLE_ARGS+=("-PVERSION_NAME=${TARGET_TAG}")
