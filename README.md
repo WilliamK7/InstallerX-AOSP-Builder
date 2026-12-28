@@ -6,7 +6,7 @@
 
 ## 工作机制
 
-1. **自动轮询检测（`detect` Job，只读）**：每 3 小时（`17 */3 * * *`）对比上游按 `published_at` 排序的最新已发布 Release 与仓库 `state.json`。无更新时直接结束，不拉取上游源码、不启动 JDK/Gradle。
+1. **自动轮询检测（`detect` Job，只读）**：每 30 分钟（`17,47 * * * *`，对冲 GitHub Actions 定时队列延迟与偶发丢槽）对比上游按 `published_at` 排序的最新已发布 Release 与仓库 `state.json`。无更新时直接结束，不拉取上游源码、不启动 JDK/Gradle。
 2. **定时保活（`keepalive` Job）**：若上游连续 35 天未发布新版本，自动更新一次 `state.json` 中的 `lastCheckedAt`，防止公开仓库因 60 天无提交导致 GitHub Actions 自动停用定时工作流。
 3. **权限隔离编译（`build` Job，仅读权限、零 Bot 凭据）**：
    - 按固定 40 位提交 SHA 检出上游源码（拒绝同名分支遮蔽与标签漂移）。

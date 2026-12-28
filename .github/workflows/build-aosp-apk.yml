@@ -2,8 +2,8 @@ name: Build AOSP InstallerX APK
 
 on:
   schedule:
-    # Check upstream every 3 hours at minute 17 to avoid top-of-hour runner congestion.
-    - cron: '17 */3 * * *'
+    # Poll every 30 minutes off the hour; GitHub Actions schedule is best-effort and may delay/drop slots.
+    - cron: '17,47 * * * *'
   workflow_dispatch:
     inputs:
       ref:
