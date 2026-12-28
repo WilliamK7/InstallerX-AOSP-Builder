@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lastCheckedAt": "2026-12-26T11:26:59Z",
+  "lastCheckedAt": "2026-12-28T17:23:01Z",
   "latestVersionCode": 1000001648,
   "processed": [
     {
@@ -18,5 +18,12 @@
       "deliveredAt": "2026-12-26T11:26:59Z"
     }
   ],
-  "alerts": []
+  "alerts": [
+    {
+      "tag": "26.12.02dca3c",
+      "sha": "02dca3cc60cf739bd78d7f37c4edccbe8fb9e884",
+      "stage": "build",
+      "alertedAt": "2026-12-28T17:23:01Z"
+    }
+  ]
 }
