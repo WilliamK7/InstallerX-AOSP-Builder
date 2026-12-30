@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "lastCheckedAt": "2026-12-28T17:23:01Z",
-  "latestVersionCode": 1000001648,
+  "lastCheckedAt": "2026-12-30T15:25:57Z",
+  "latestVersionCode": 1000001682,
   "processed": [
     {
       "releaseId": 483519547,
@@ -16,6 +16,20 @@
       "certSha256": "5b09e8e5a3dd2c7e1d7c8d525638a5fcfe35c1f28c32e9d260926852bf84f575",
       "telegramMessageId": 8,
       "deliveredAt": "2026-12-26T11:26:59Z"
+    },
+    {
+      "releaseId": 504049528,
+      "tag": "26.12.2616556",
+      "sha": "261655663bee06422e8b4281a10e2496b2f87a5e",
+      "flavor": "Preview",
+      "prerelease": true,
+      "publishedAt": "2026-12-30T14:28:51Z",
+      "versionName": "26.12.2616556",
+      "versionCode": 1000001682,
+      "apkSha256": "85df1c34f293edb6ba363c3751d44603e7d4d6f85ea944540f0b750b1e67df16",
+      "certSha256": "14cf7a727b64e322deecfb4ed56b8d0053ba9ed406926fc4e51833abba99c886",
+      "telegramMessageId": 10,
+      "deliveredAt": "2026-12-30T15:25:57Z"
     }
   ],
   "alerts": [
